@@ -27,28 +27,33 @@ jobs:
             echo "applied=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          rm -rf port && mkdir port && unzip -q port.zip -d port
-          test -f port/tree/gradlew
+          work=$(mktemp -d)
+          unzip -q port.zip -d "$work"
+          test -f "$work/tree/gradlew"
+          test -d "$work/dist"
           # everything except the git metadata is replaced
           find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
-          cp -a port/tree/. .
+          cp -a "$work/tree/." .
           git config user.name "${{ github.actor }}"
           git config user.email "${{ github.actor_id }}+${{ github.actor }}@users.noreply.github.com"
           git add -A
           git update-index --chmod=+x gradlew
-          git status --short | head -n 60
+          git status --short > "$work/status.txt"
+          head -n 60 "$work/status.txt"
           git commit -m "Port Mc Paint to Fabric for Minecraft 26.1.2" -m "Unofficial port of Mc Paint 1.20.1-1.0 (Forge) to Fabric for Minecraft 26.1.2. The original code stays on the branch 1.20.x."
           git push
           echo "applied=true" >> "$GITHUB_OUTPUT"
+          echo "dist=$work/dist" >> "$GITHUB_OUTPUT"
       - name: Publish the release
         if: steps.replace.outputs.applied == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test -d port/dist
+          dist="${{ steps.replace.outputs.dist }}"
+          test -d "$dist"
           gh release delete "26.1.2-1.0" --yes --cleanup-tag 2>/dev/null || true
-          gh release create "26.1.2-1.0" port/dist/*.jar \
+          gh release create "26.1.2-1.0" "$dist"/*.jar \
             --title "Mc Paint 26.1.2-1.0 for Fabric" \
-            --notes-file port/dist/release-notes.md \
+            --notes-file "$dist/release-notes.md" \
             --target 26.1.x
