@@ -1,0 +1,54 @@
+# One-off workflow that brings the Fabric port into this fork. It is uploaded together with port.zip, replaces the
+# whole repository content with the files from the archive and publishes the release. Afterwards it removes itself,
+# because it is not part of the archive.
+name: Apply the Fabric port
+
+on:
+  push:
+    branches: [26.1.x]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: replace
+        name: Replace the repository content with the port
+        run: |
+          set -euo pipefail
+          if [ ! -f port.zip ]; then
+            echo "port.zip is gone, nothing to do"
+            echo "applied=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          rm -rf port && mkdir port && unzip -q port.zip -d port
+          test -f port/tree/gradlew
+          # everything except the git metadata is replaced
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -a port/tree/. .
+          git config user.name "${{ github.actor }}"
+          git config user.email "${{ github.actor_id }}+${{ github.actor }}@users.noreply.github.com"
+          git add -A
+          git update-index --chmod=+x gradlew
+          git status --short | head -n 60
+          git commit -m "Port Mc Paint to Fabric for Minecraft 26.1.2" -m "Unofficial port of Mc Paint 1.20.1-1.0 (Forge) to Fabric for Minecraft 26.1.2. The original code stays on the branch 1.20.x."
+          git push
+          echo "applied=true" >> "$GITHUB_OUTPUT"
+      - name: Publish the release
+        if: steps.replace.outputs.applied == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test -d port/dist
+          gh release delete "26.1.2-1.0" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "26.1.2-1.0" port/dist/*.jar \
+            --title "Mc Paint 26.1.2-1.0 for Fabric" \
+            --notes-file port/dist/release-notes.md \
+            --target 26.1.x
