@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "id": "mcpaint",
+  "version": "${version}",
+  "name": "Mc Paint",
+  "description": "Paint your blocks the way you want them to be!\nThe mod adds two items, a brush and a stamp. The brush can be crafted like a pickaxe but with wool instead of your pickaxe material at the top.\nRight-click any block with the brush and a editor will pop up where you can paint it!\nThe resolution can be changed from 8x8 up to 128x128 for a single block.\nUnofficial port of the Forge mod by ichttt to Fabric for Minecraft 26.1.2.",
+  "authors": [
+    "ichttt"
+  ],
+  "contact": {
+    "homepage": "https://github.com/korus-tuw/McPaint",
+    "sources": "https://github.com/korus-tuw/McPaint",
+    "issues": "https://github.com/korus-tuw/McPaint/issues"
+  },
+  "license": "GPL-3.0-only",
+  "icon": "assets/mcpaint/icon.png",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "ichttt.mods.mcpaint.MCPaint"
+    ],
+    "client": [
+      "ichttt.mods.mcpaint.client.MCPaintClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.19.3",
+    "minecraft": "~26.1.2",
+    "java": ">=25",
+    "fabric-api": ">=0.150.0"
+  }
+}

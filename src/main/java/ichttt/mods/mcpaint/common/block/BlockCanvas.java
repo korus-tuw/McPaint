@@ -1,324 +1,241 @@
 package ichttt.mods.mcpaint.common.block;
 
+import com.mojang.serialization.MapCodec;
+import ichttt.mods.mcpaint.common.RegistryObjects;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.server.MinecraftServer;
-import net.minecraft.server.level.ServerLevel;
+import net.minecraft.stats.Stats;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.BlockGetter;
-import net.minecraft.world.level.Explosion;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.EntityBlock;
-import net.minecraft.world.level.block.RenderShape;
-import net.minecraft.world.level.block.SoundType;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.StateDefinition;
 import net.minecraft.world.level.block.state.properties.BooleanProperty;
-import net.minecraft.world.level.material.MapColor;
-import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.shapes.CollisionContext;
+import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
-import net.minecraftforge.server.ServerLifecycleHooks;
+import org.jspecify.annotations.Nullable;
 
-import javax.annotation.Nonnull;
-import javax.annotation.Nullable;
+import java.util.EnumSet;
+import java.util.Set;
 
+/**
+ * A painted block. It replaces the block that was painted and pretends to be it: shapes, destroy speed, drops and most
+ * other properties are read from the {@link BlockState} stored in the {@link CanvasBlockEntity}, while the picture is
+ * drawn on top by the block entity renderer.
+ * <p>
+ * Unlike upstream (Forge, where many of these hooks were world-aware), in 26.x light emission, sound, map colour,
+ * explosion resistance and skylight propagation are cached per block state without access to the world, so they cannot
+ * follow the contained block. The {@link #SOLID} property carries the one bit of that cached data that matters most:
+ * whether the contained block is an opaque cube, which drives face culling of neighbours and skylight.
+ */
 public class BlockCanvas extends Block implements EntityBlock {
-    //change clienteventhandler as well
+    public static final MapCodec<BlockCanvas> CODEC = simpleCodec(BlockCanvas::new);
+    /**
+     * True if the contained block occludes neighbouring faces (i.e. is a full opaque cube).
+     */
     public static final BooleanProperty SOLID = BooleanProperty.create("solid");
-    public static final BooleanProperty NORMAL_CUBE = BooleanProperty.create("normal_cube");
 
-    private static BlockState getContainedState(BlockGetter levelAccessor, BlockPos pos) {
-        // This check guards access to the ServerLevel from offthread. This can happen during world upgrades and
-        // causes a stall because the main thread waits for spawn chunks while this thread which is supposed to load
-        // spawn chunks is waiting on the main thread to access the chunk cache
-        // The status check ensures this early exit is only taken on startup
-        // It is a giant hack but oh well
-        MinecraftServer currentServer = ServerLifecycleHooks.getCurrentServer();
-        if (currentServer != null && !currentServer.isSameThread() && levelAccessor instanceof ServerLevel && currentServer.getStatus() == null) {
-            return null;
-        }
-        BlockEntity blockEntity = levelAccessor.getExistingBlockEntity(pos);
-        if (blockEntity instanceof TileEntityCanvas canvas) {
-            return canvas.getContainedState();
-        }
-        return null;
-    }
-
-    private static boolean canRenderEmissiveProp(BlockState state, BlockGetter level, BlockPos pos) {
-        BlockState containedState = getContainedState(level, pos);
-        if (containedState != null) {
-            return containedState.emissiveRendering(level, pos);
-        }
-        // default
-        return false;
-    }
-
-    private static boolean isValidSpawnProp(BlockState state, BlockGetter level, BlockPos pos, EntityType<?> entityType) {
-        BlockState containedState = getContainedState(level, pos);
-        if (containedState != null) {
-            return containedState.isValidSpawn(level, pos, entityType);
-        }
-        // default
-        return state.isFaceSturdy(level, pos, Direction.UP) && state.getLightEmission(level, pos) < 14;
-    }
-
-    private static boolean isSuffocatingProp(BlockState state, BlockGetter level, BlockPos pos) {
-        BlockState containedState = getContainedState(level, pos);
-        if (containedState != null) {
-            return containedState.isSuffocating(level, pos);
-        }
-        // default
-        return state.blocksMotion() && state.isCollisionShapeFullBlock(level, pos);
-    }
-
-    private static boolean isRedstoneConductorProp(BlockState state, BlockGetter level, BlockPos pos) {
-        BlockState containedState = getContainedState(level, pos);
-        if (containedState != null) {
-            return containedState.isRedstoneConductor(level, pos);
-        }
-        // default
-        return state.isCollisionShapeFullBlock(level, pos);
-    }
-
-    public BlockCanvas() {
-        // TODO check for noCollision and pushReaction
-        super(Block.Properties.of()
+    public BlockCanvas(BlockBehaviour.Properties properties) {
+        super(properties
                 .strength(1F, 4F)
-                .isRedstoneConductor(BlockCanvas::isRedstoneConductorProp)
-                .emissiveRendering(BlockCanvas::canRenderEmissiveProp)
-                .isValidSpawn(BlockCanvas::isValidSpawnProp)
-                .isSuffocating(BlockCanvas::isSuffocatingProp)
-                .dynamicShape()
-        );
-        registerDefaultState(stateDefinition.any().setValue(SOLID, true).setValue(NORMAL_CUBE, true));
+                .isRedstoneConductor((state, level, pos) -> {
+                    BlockState contained = getContainedState(level, pos);
+                    return contained != null ? contained.isRedstoneConductor(level, pos) : state.isCollisionShapeFullBlock(level, pos);
+                })
+                .emissiveRendering((state, level, pos) -> {
+                    BlockState contained = getContainedState(level, pos);
+                    return contained != null && contained.emissiveRendering(level, pos);
+                })
+                .isValidSpawn((state, level, pos, entityType) -> {
+                    BlockState contained = getContainedState(level, pos);
+                    return contained != null ? contained.isValidSpawn(level, pos, entityType)
+                            : state.isFaceSturdy(level, pos, Direction.UP) && state.getLightEmission() < 14;
+                })
+                .isSuffocating((state, level, pos) -> {
+                    BlockState contained = getContainedState(level, pos);
+                    return contained != null ? contained.isSuffocating(level, pos)
+                            : state.blocksMotion() && state.isCollisionShapeFullBlock(level, pos);
+                })
+                .isViewBlocking((state, level, pos) -> {
+                    BlockState contained = getContainedState(level, pos);
+                    return contained != null ? contained.isViewBlocking(level, pos) : state.isSolidRender();
+                })
+                // Shapes depend on the contained block, so they must not be cached per state.
+                .dynamicShape());
+        this.registerDefaultState(this.stateDefinition.any().setValue(SOLID, true));
+    }
+
+    /**
+     * @return the canvas state to place for the given block
+     */
+    public static BlockState stateFor(BlockState contained) {
+        return RegistryObjects.CANVAS_BLOCK.defaultBlockState().setValue(SOLID, contained.canOcclude());
+    }
+
+    /**
+     * @return the block state this canvas stands in for, or null if there is no canvas block entity at the position
+     */
+    public static @Nullable BlockState getContainedState(BlockGetter level, BlockPos pos) {
+        return level.getBlockEntity(pos) instanceof CanvasBlockEntity canvas ? canvas.getContainedState() : null;
     }
 
     @Nullable
     @Override
     public BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
-        return new TileEntityCanvas(pos, state);
-    }
-
-    @SuppressWarnings("deprecation")
-    @Nonnull
-    @Override
-    public RenderShape getRenderShape(BlockState state) {
-        return RenderShape.MODEL;
-    }
-
-    //Delegating methods
-
-    @Override
-    public float getDestroyProgress(BlockState state, Player player, BlockGetter level, BlockPos pos) {
-        BlockState containedState = getContainedState(level, pos);
-        if (containedState != null) {
-            return containedState.getDestroyProgress(player, level, pos);
-        }
-        return super.getDestroyProgress(state, player, level, pos);
-    }
-
-    @Override
-    public float getExplosionResistance(BlockState state, BlockGetter level, BlockPos pos, Explosion explosion) {
-        BlockState containedState = getContainedState(level, pos);
-        if (containedState != null) {
-            return containedState.getExplosionResistance(level, pos, explosion);
-        }
-        return super.getExplosionResistance(state, level, pos, explosion);
-    }
-
-    @Override
-    public SoundType getSoundType(BlockState state, LevelReader level, BlockPos pos, @Nullable Entity entity) {
-        BlockState containedState = getContainedState(level, pos);
-        if (containedState != null) {
-            return containedState.getSoundType(level, pos, entity);
-        }
-        return super.getSoundType(state, level, pos, entity);
-    }
-
-    @Override
-    public void playerDestroy(@Nonnull Level level, Player player, @Nonnull BlockPos pos, @Nonnull BlockState state, @Nullable BlockEntity te, ItemStack stack) {
-        // Use provided BlockEntity
-        if (te instanceof TileEntityCanvas canvas) {
-            BlockState containedState = canvas.getContainedState();
-            if (containedState != null) {
-                containedState.getBlock().playerDestroy(level, player, pos, containedState, te, stack);
-                return;
-            }
-        }
-        super.playerDestroy(level, player, pos, state, te, stack);
-    }
-
-    @Override
-    public boolean canHarvestBlock(BlockState state, BlockGetter level, BlockPos pos, Player player) {
-        BlockState containedState = getContainedState(level, pos);
-        if (containedState != null) {
-            return containedState.canHarvestBlock(level, pos, player);
-        }
-        return super.canHarvestBlock(state, level, pos, player);
-    }
-
-    @Override
-    public VoxelShape getCollisionShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
-        BlockState containedState = getContainedState(level, pos);
-        if (containedState != null) {
-            return containedState.getCollisionShape(level, pos, context);
-        }
-        return super.getCollisionShape(state, level, pos, context);
-    }
-
-    @Override
-    public VoxelShape getShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
-        BlockState containedState = getContainedState(level, pos);
-        if (containedState != null) {
-            return containedState.getShape(level, pos, context);
-        }
-        return super.getShape(state, level, pos, context);
-    }
-
-    @Override
-    public VoxelShape getOcclusionShape(BlockState state, BlockGetter level, BlockPos pos) {
-        BlockState containedState = getContainedState(level, pos);
-        if (containedState != null) {
-            return containedState.getBlockSupportShape(level, pos);
-        }
-        return super.getOcclusionShape(state, level, pos);
-    }
-
-    @Override
-    public VoxelShape getVisualShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
-        BlockState containedState = getContainedState(level, pos);
-        if (containedState != null) {
-            return containedState.getVisualShape(level, pos, context);
-        }
-        return super.getVisualShape(state, level, pos, context);
-    }
-
-    @Nonnull
-    @Override
-    public ItemStack getCloneItemStack(@Nonnull BlockState state, HitResult target, @Nonnull BlockGetter level, @Nonnull BlockPos pos, Player player) {
-        BlockState containedState = getContainedState(level, pos);
-        if (containedState != null) {
-            return containedState.getCloneItemStack(target, level, pos, player);
-        }
-        return ItemStack.EMPTY;
-    }
-
-    @Override
-    public boolean propagatesSkylightDown(BlockState state, BlockGetter level, BlockPos pos) {
-        BlockState containedState = getContainedState(level, pos);
-        if (containedState != null) {
-            return containedState.propagatesSkylightDown(level, pos);
-        }
-        return super.propagatesSkylightDown(state, level, pos);
-    }
-
-    @Override
-    public void animateTick(BlockState state, Level level, BlockPos pos, RandomSource random) {
-        BlockState containedState = getContainedState(level, pos);
-        if (containedState != null) {
-            containedState.getBlock().animateTick(containedState, level, pos, random);
-            return;
-        }
-        super.animateTick(state, level, pos, random);
-    }
-
-    @Override
-    public int getLightEmission(BlockState state, BlockGetter level, BlockPos pos) {
-        BlockState containedState = getContainedState(level, pos);
-        if (containedState != null) {
-            return containedState.getLightEmission(level, pos);
-        }
-        return super.getLightEmission(state, level, pos);
-    }
-
-    @Override
-    public void fallOn(Level level, BlockState state, BlockPos pos, Entity entity, float pFallDistance) {
-        BlockState containedState = getContainedState(level, pos);
-        if (containedState != null) {
-            containedState.getBlock().fallOn(level, containedState, pos, entity, pFallDistance);
-            return;
-        }
-        super.fallOn(level, state, pos, entity, pFallDistance);
-    }
-
-    @Override
-    public boolean isCollisionShapeFullBlock(BlockState state, BlockGetter level, BlockPos pos) {
-        BlockState containedState = getContainedState(level, pos);
-        if (containedState != null) {
-            return containedState.isCollisionShapeFullBlock(level, pos);
-        }
-        return super.isCollisionShapeFullBlock(state, level, pos);
-    }
-
-    @Override
-    public VoxelShape getBlockSupportShape(BlockState state, BlockGetter level, BlockPos pos) {
-        BlockState containedState = getContainedState(level, pos);
-        if (containedState != null) {
-            return containedState.getBlockSupportShape(level, pos);
-        }
-        return super.getBlockSupportShape(state, level, pos);
-    }
-
-    @Override
-    public boolean isOcclusionShapeFullBlock(BlockState state, BlockGetter level, BlockPos pos) {
-        BlockState containedState = getContainedState(level, pos);
-        if (containedState != null) {
-            return containedState.getBlock().isOcclusionShapeFullBlock(containedState, level, pos);
-        }
-        return super.isOcclusionShapeFullBlock(state, level, pos);
-    }
-
-    @Override
-    public VoxelShape getInteractionShape(BlockState state, BlockGetter level, BlockPos pos) {
-        BlockState containedState = getContainedState(level, pos);
-        if (containedState != null) {
-            return containedState.getInteractionShape(level, pos);
-        }
-        return super.getInteractionShape(state, level, pos);
-    }
-
-
-    @Override
-    public boolean hidesNeighborFace(BlockGetter level, BlockPos pos, BlockState state, BlockState neighborState, Direction dir) {
-        BlockState containedState = getContainedState(level, pos);
-        if (containedState != null) {
-            return containedState.getBlock().hidesNeighborFace(level, pos, containedState, neighborState, dir);
-        }
-        return super.hidesNeighborFace(level, pos, state, neighborState, dir);
-    }
-
-    @Override
-    public MapColor getMapColor(BlockState state, BlockGetter level, BlockPos pos, MapColor defaultColor) {
-        BlockState containedState = getContainedState(level, pos);
-        if (containedState != null) {
-            return containedState.getMapColor(level, pos);
-        }
-        return super.getMapColor(state, level, pos, defaultColor);
-    }
-
-    @Override
-    public int getLightBlock(BlockState state, BlockGetter level, BlockPos pos) {
-        BlockState containedState = getContainedState(level, pos);
-        if (containedState != null) {
-            return containedState.getLightBlock(level, pos);
-        }
-        return super.getLightBlock(state, level, pos);
+        return new CanvasBlockEntity(pos, state);
     }
 
     @Override
     protected void createBlockStateDefinition(StateDefinition.Builder<Block, BlockState> builder) {
-        builder.add(SOLID, NORMAL_CUBE);
+        builder.add(SOLID);
     }
 
-    public BlockState getStateFrom(BlockGetter world, BlockPos pos, BlockState state) {
-        return defaultBlockState().setValue(SOLID, state.canOcclude()).setValue(NORMAL_CUBE, state.isRedstoneConductor(world, pos));
+    // ----- properties that are cached per state and have no world access: derived from SOLID -----
+
+    @Override
+    protected VoxelShape getOcclusionShape(BlockState state) {
+        return state.getValue(SOLID) ? Shapes.block() : Shapes.empty();
+    }
+
+    @Override
+    protected boolean propagatesSkylightDown(BlockState state) {
+        return !state.getValue(SOLID);
+    }
+
+    // ----- properties with world access: delegate to the contained block -----
+
+    @Override
+    protected VoxelShape getShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
+        BlockState contained = getContainedState(level, pos);
+        return contained != null ? contained.getShape(level, pos, context) : super.getShape(state, level, pos, context);
+    }
+
+    @Override
+    protected VoxelShape getCollisionShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
+        BlockState contained = getContainedState(level, pos);
+        return contained != null ? contained.getCollisionShape(level, pos, context) : super.getCollisionShape(state, level, pos, context);
+    }
+
+    @Override
+    protected VoxelShape getVisualShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
+        BlockState contained = getContainedState(level, pos);
+        return contained != null ? contained.getVisualShape(level, pos, context) : super.getVisualShape(state, level, pos, context);
+    }
+
+    @Override
+    protected VoxelShape getBlockSupportShape(BlockState state, BlockGetter level, BlockPos pos) {
+        BlockState contained = getContainedState(level, pos);
+        return contained != null ? contained.getBlockSupportShape(level, pos) : super.getBlockSupportShape(state, level, pos);
+    }
+
+    @Override
+    protected VoxelShape getInteractionShape(BlockState state, BlockGetter level, BlockPos pos) {
+        BlockState contained = getContainedState(level, pos);
+        return contained != null ? contained.getInteractionShape(level, pos) : super.getInteractionShape(state, level, pos);
+    }
+
+    @Override
+    protected boolean isCollisionShapeFullBlock(BlockState state, BlockGetter level, BlockPos pos) {
+        BlockState contained = getContainedState(level, pos);
+        return contained != null ? contained.isCollisionShapeFullBlock(level, pos) : super.isCollisionShapeFullBlock(state, level, pos);
+    }
+
+    @Override
+    protected float getDestroyProgress(BlockState state, Player player, BlockGetter level, BlockPos pos) {
+        BlockState contained = getContainedState(level, pos);
+        return contained != null ? contained.getDestroyProgress(player, level, pos) : super.getDestroyProgress(state, player, level, pos);
+    }
+
+    @Override
+    protected float getShadeBrightness(BlockState state, BlockGetter level, BlockPos pos) {
+        BlockState contained = getContainedState(level, pos);
+        return contained != null ? contained.getShadeBrightness(level, pos) : super.getShadeBrightness(state, level, pos);
+    }
+
+    @Override
+    protected ItemStack getCloneItemStack(LevelReader level, BlockPos pos, BlockState state, boolean includeData) {
+        BlockState contained = getContainedState(level, pos);
+        return contained != null ? contained.getCloneItemStack(level, pos, includeData) : super.getCloneItemStack(level, pos, state, includeData);
+    }
+
+    @Override
+    public void animateTick(BlockState state, Level level, BlockPos pos, RandomSource random) {
+        BlockState contained = getContainedState(level, pos);
+        if (contained != null) {
+            contained.getBlock().animateTick(contained, level, pos, random);
+        } else {
+            super.animateTick(state, level, pos, random);
+        }
+    }
+
+    @Override
+    public void stepOn(Level level, BlockPos pos, BlockState state, Entity entity) {
+        BlockState contained = getContainedState(level, pos);
+        if (contained != null) {
+            contained.getBlock().stepOn(level, pos, contained, entity);
+        } else {
+            super.stepOn(level, pos, state, entity);
+        }
+    }
+
+    @Override
+    public void fallOn(Level level, BlockState state, BlockPos pos, Entity entity, double fallDistance) {
+        BlockState contained = getContainedState(level, pos);
+        if (contained != null) {
+            contained.getBlock().fallOn(level, contained, pos, entity, fallDistance);
+        } else {
+            super.fallOn(level, state, pos, entity, fallDistance);
+        }
+    }
+
+    @Override
+    public BlockState playerWillDestroy(Level level, BlockPos pos, BlockState state, Player player) {
+        BlockState contained = getContainedState(level, pos);
+        if (contained != null) {
+            // Break particles of the block we stand in for, instead of the canvas' own placeholder model.
+            level.levelEvent(player, 2001, pos, Block.getId(contained));
+            return state;
+        }
+        return super.playerWillDestroy(level, pos, state, player);
+    }
+
+    @Override
+    public void playerDestroy(Level level, Player player, BlockPos pos, BlockState state, @Nullable BlockEntity blockEntity, ItemStack destroyedWith) {
+        BlockState contained = blockEntity instanceof CanvasBlockEntity canvas ? canvas.getContainedState() : null;
+        if (contained != null) {
+            if (player.hasCorrectToolForDrops(contained)) {
+                contained.getBlock().playerDestroy(level, player, pos, contained, blockEntity, destroyedWith);
+            } else {
+                // Vanilla only calls playerDestroy for blocks the player can harvest. The canvas itself is always
+                // harvestable, so repeat the tool check of the contained block to keep drop rules such as "ore needs a pickaxe".
+                player.awardStat(Stats.BLOCK_MINED.get(contained.getBlock()));
+                player.causeFoodExhaustion(0.005F);
+            }
+            return;
+        }
+        super.playerDestroy(level, player, pos, state, blockEntity, destroyedWith);
+    }
+
+    /**
+     * Faces that can never be painted: those whose centre the player cannot click on (as in upstream).
+     */
+    public static Set<Direction> findBlockedFaces(LevelReader level, BlockPos pos) {
+        Set<Direction> blocked = EnumSet.noneOf(Direction.class);
+        for (Direction facing : Direction.values()) {
+            if (!Block.canSupportCenter(level, pos, facing)) {
+                blocked.add(facing);
+            }
+        }
+        return blocked;
     }
 }

@@ -1,8 +1,8 @@
 {
-    "pack": {
-        "description": "mcpaint resources",
-        "pack_format": 12,
-        "forge:resource_pack_format": 12,
-        "forge:data_pack_format": 10
-    }
+  "pack": {
+    "pack_format": 84,
+    "min_format": 84,
+    "max_format": 101,
+    "description": "Mc Paint"
+  }
 }

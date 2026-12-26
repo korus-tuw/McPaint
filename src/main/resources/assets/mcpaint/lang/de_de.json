@@ -22,5 +22,8 @@
   "mcpaint.gui.rleft": "Dreh L",
   "mcpaint.gui.export": "Export",
 
-  "mcpaint.gui.saved": "Gemälde gepeichert unter %s"
+  "mcpaint.gui.saved": "Gemälde gepeichert unter %s",
+  "mcpaint.gui.resolution": "Auflösung:",
+  "mcpaint.gui.saveFailed": "Datei konnte nicht gespeichert werden!",
+  "mcpaint.gui.setPaintFailed": "Bild konnte nicht gespeichert werden!"
 }

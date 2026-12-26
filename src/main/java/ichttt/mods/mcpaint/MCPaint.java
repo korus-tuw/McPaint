@@ -1,73 +1,42 @@
 package ichttt.mods.mcpaint;
 
-import ichttt.mods.mcpaint.client.ClientEventHandler;
-import ichttt.mods.mcpaint.common.EventHandler;
+import ichttt.mods.mcpaint.common.ClientBridge;
 import ichttt.mods.mcpaint.common.RegistryObjects;
-import ichttt.mods.mcpaint.common.capability.CapabilityPaintable;
-import ichttt.mods.mcpaint.networking.MessageClearSide;
-import ichttt.mods.mcpaint.networking.MessageDrawAbort;
-import ichttt.mods.mcpaint.networking.MessagePaintData;
-import net.minecraft.resources.ResourceLocation;
-import net.minecraft.world.item.CreativeModeTabs;
-import net.minecraftforge.api.distmarker.Dist;
-import net.minecraftforge.common.MinecraftForge;
-import net.minecraftforge.event.BuildCreativeModeTabContentsEvent;
-import net.minecraftforge.eventbus.api.IEventBus;
-import net.minecraftforge.eventbus.api.SubscribeEvent;
-import net.minecraftforge.fml.DistExecutor;
-import net.minecraftforge.fml.ModLoadingContext;
-import net.minecraftforge.fml.common.Mod;
-import net.minecraftforge.fml.config.ModConfig;
-import net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent;
-import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
-import net.minecraftforge.network.NetworkRegistry;
-import net.minecraftforge.network.simple.SimpleChannel;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
+import ichttt.mods.mcpaint.networking.MCPaintNetworking;
+import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.creativetab.v1.CreativeModeTabEvents;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.item.CreativeModeTab;
+import net.minecraft.world.item.ItemStack;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
-@Mod(MCPaint.MODID)
-public class MCPaint {
+public class MCPaint implements ModInitializer {
     public static final String MODID = "mcpaint";
-    public static final Logger LOGGER = LogManager.getLogger(MODID);
+    public static final Logger LOGGER = LoggerFactory.getLogger(MODID);
 
-    private static final String NETWORKING_VERSION = "6";
-    public static SimpleChannel NETWORKING;
+    /**
+     * Set by the client entrypoint. Null on a dedicated server, so common code must check before use.
+     */
+    public static ClientBridge CLIENT;
 
-    public MCPaint() {
-        MinecraftForge.EVENT_BUS.register(EventHandler.class);
-
-        IEventBus modEventBus = FMLJavaModLoadingContext.get().getModEventBus();
-        modEventBus.register(MCPaint.class);
-
-        //noinspection Convert2MethodRef classloading...
-        DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> ClientEventHandler.earlySetup());
-        ModLoadingContext.get().registerConfig(ModConfig.Type.CLIENT, MCPaintConfig.clientSpec);
-
-        RegistryObjects.registerToBus(modEventBus);
+    public static Identifier id(String path) {
+        return Identifier.fromNamespaceAndPath(MODID, path);
     }
 
-    @SubscribeEvent
-    public static void init(FMLCommonSetupEvent event) {
-        NETWORKING = NetworkRegistry.ChannelBuilder.named(new ResourceLocation(MODID, "channel"))
-                .networkProtocolVersion(() -> NETWORKING_VERSION)
-                .clientAcceptedVersions(s -> s.equals(NETWORKING_VERSION))
-                .serverAcceptedVersions(s -> s.equals(NETWORKING_VERSION))
-                .simpleChannel();
-        NETWORKING.registerMessage(1, MessagePaintData.class, MessagePaintData::encode, MessagePaintData::new, MessagePaintData.ServerHandler.INSTANCE::onMessage);
-        NETWORKING.registerMessage(2, MessageDrawAbort.class, MessageDrawAbort::encode, MessageDrawAbort::new, MessageDrawAbort.Handler::onMessage);
-        NETWORKING.registerMessage(3, MessagePaintData.ClientMessage.class, MessagePaintData.ClientMessage::encode, MessagePaintData.ClientMessage::new, MessagePaintData.ClientHandler.INSTANCE::onMessage);
-        NETWORKING.registerMessage(4, MessageClearSide.class, MessageClearSide::encode, MessageClearSide::new, MessageClearSide.ServerHandler::onMessage);
-        NETWORKING.registerMessage(5, MessageClearSide.ClientMessage.class, MessageClearSide.ClientMessage::encode, MessageClearSide.ClientMessage::new, MessageClearSide.ClientHandler::onMessage);
-        LOGGER.debug("Registered networking");
-        CapabilityPaintable.register();
-    }
+    @Override
+    public void onInitialize() {
+        RegistryObjects.init();
+        MCPaintNetworking.init();
 
-    @SubscribeEvent
-    public static void buildContents(BuildCreativeModeTabContentsEvent event) {
-        // Add to ingredients tab
-        if (event.getTabKey() == CreativeModeTabs.TOOLS_AND_UTILITIES) {
-            event.accept(RegistryObjects.BRUSH);
-            event.accept(RegistryObjects.STAMP);
-        }
+        // Vanilla keeps this key private, so build it by hand instead of relying on an access widener.
+        ResourceKey<CreativeModeTab> toolsAndUtilities = ResourceKey.create(Registries.CREATIVE_MODE_TAB, Identifier.withDefaultNamespace("tools_and_utilities"));
+        CreativeModeTabEvents.modifyOutputEvent(toolsAndUtilities).register(output -> {
+            output.accept(new ItemStack(RegistryObjects.BRUSH));
+            output.accept(new ItemStack(RegistryObjects.STAMP));
+        });
+        LOGGER.info("Mc Paint initialised");
     }
 }
